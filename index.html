@@ -1,0 +1,608 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Window into a room</title>
+<meta name="claude:search" content="A phone page that turns the screen into a window onto a 3D room, using the front camera to track your eyes so the view shifts like real depth as you move. Head-coupled perspective, like the Johnny Lee head tracking demo. A gridded room with hanging lanterns and a crystal, and a far window onto mountains and northern lights. Falls back to tilt or finger drag when the camera is not available.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#050811;--ink:#e9f3ff;--dim:#9db0c8;--glow:#5dffb6;--warm:#ffb347;--panel:rgba(10,16,30,.82);--line:rgba(160,200,255,.18)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:16px/1.5 "Space Grotesk",system-ui,-apple-system,sans-serif;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none}
+canvas#gl{position:fixed;inset:0;width:100%;height:100%;display:block}
+button{font:inherit;color:inherit;background:rgba(255,255,255,.08);border:1px solid var(--line);border-radius:12px;min-height:44px;padding:0 16px;cursor:pointer}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--glow);outline-offset:2px}
+button.go{background:var(--glow);color:#03130b;border:0;font-weight:600}
+#start{position:fixed;left:0;right:0;bottom:0;padding:20px 20px calc(20px + env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(5,8,17,.92) 30%);display:flex;flex-direction:column;gap:12px}
+#start h1{font-size:30px;line-height:1.05;margin:0;font-weight:500}
+#start p{margin:0;color:var(--dim);max-width:34em;font-size:15px}
+#start .row{display:flex;gap:10px;flex-wrap:wrap}
+#start .row button{flex:1 1 140px}
+#hud{position:fixed;left:0;right:0;bottom:0;display:none;justify-content:space-between;align-items:center;gap:8px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));pointer-events:none}
+#hud>*{pointer-events:auto}
+#mode{font-size:13px;color:var(--dim);background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:6px 12px;display:flex;align-items:center;gap:8px}
+#mode i{width:8px;height:8px;border-radius:50%;background:#666;display:inline-block}
+#hud .btns{display:flex;gap:8px}
+#hud button{background:var(--panel);font-size:14px;padding:0 12px}
+#banner{position:fixed;top:calc(10px + env(safe-area-inset-top));left:10px;right:10px;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px;font-size:14px;color:var(--ink);display:none}
+#banner a{color:var(--glow)}
+#panel{position:fixed;left:10px;right:10px;bottom:calc(70px + env(safe-area-inset-bottom));max-height:65vh;overflow:auto;background:var(--panel);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:16px;padding:14px 16px;display:none;touch-action:pan-y}
+#panel h2{font-size:17px;margin:0 0 8px;font-weight:500}
+#panel label{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 10px;font-size:14px;margin:10px 0;color:var(--dim)}
+#panel label b{color:var(--ink);font-weight:500}
+#panel input[type=range]{grid-column:1/-1;width:100%;height:28px;accent-color:var(--glow)}
+#panel .chk{display:flex;align-items:center;gap:10px;min-height:36px}
+#panel .chk input{width:22px;height:22px;accent-color:var(--glow)}
+#panel select{font:inherit;font-size:16px;background:#111a2c;color:var(--ink);border:1px solid var(--line);border-radius:8px;padding:6px}
+#panel .row{display:flex;gap:8px;margin-top:10px}
+#panel .row button{flex:1}
+#panel small{display:block;color:var(--dim);font-size:13px;margin-top:8px}
+#dbgbox{position:fixed;top:calc(10px + env(safe-area-inset-top));right:10px;display:none;flex-direction:column;align-items:flex-end;gap:6px;pointer-events:none}
+#dbgbox canvas{width:96px;height:128px;border-radius:10px;border:1px solid var(--line);background:#000}
+#dbgbox pre{margin:0;font:12px/1.4 ui-monospace,Menlo,monospace;background:var(--panel);padding:6px 8px;border-radius:8px;white-space:pre}
+video{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none;left:0;top:0}
+@media (prefers-reduced-motion:reduce){#start{transition:none}}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+
+<div id="banner"></div>
+
+<div id="start">
+  <h1>A window, not a screen</h1>
+  <p>Your front camera follows your eyes, and the picture is redrawn from exactly where you are, so the room looks like it sits behind the glass. Hold the phone at a comfortable distance, then move your head or the phone.</p>
+  <p id="startmsg">Tip: close one eye. Your brain loses its 3D check from two eyes and the depth becomes very convincing.</p>
+  <div class="row">
+    <button class="go" id="go">Start with eye tracking</button>
+    <button id="notrack">Tilt or drag only</button>
+  </div>
+</div>
+
+<div id="hud">
+  <div id="mode"><i></i><span>Demo</span></div>
+  <div class="btns">
+    <button id="recenter">Recenter</button>
+    <button id="gear" aria-label="Settings">Tune</button>
+  </div>
+</div>
+
+<div id="panel" role="dialog" aria-label="Settings">
+  <h2>Tune the illusion</h2>
+  <label for="s_depth">Room depth <b id="v_depth"></b><input type="range" id="s_depth" min="10" max="80" step="1"></label>
+  <label for="s_gain">Motion strength <b id="v_gain"></b><input type="range" id="s_gain" min="0.5" max="2.5" step="0.05"></label>
+  <label for="s_mm">Screen scale (mm per point) <b id="v_mm"></b><input type="range" id="s_mm" min="0.10" max="0.25" step="0.005"></label>
+  <label for="s_fov">Camera field of view <b id="v_fov"></b><input type="range" id="s_fov" min="45" max="95" step="1"></label>
+  <label for="s_eye">Track which eye <select id="s_eye"><option value="both">Between both eyes</option><option value="l">Left eye</option><option value="r">Right eye</option></select></label>
+  <div class="chk"><input type="checkbox" id="s_fx"><label for="s_fx" style="margin:0">Flip left and right</label></div>
+  <div class="chk"><input type="checkbox" id="s_fy"><label for="s_fy" style="margin:0">Flip up and down</label></div>
+  <div class="chk"><input type="checkbox" id="s_dbg"><label for="s_dbg" style="margin:0">Show tracking overlay</label></div>
+  <small>If moving right shows you the right wall instead of the left wall, turn on Flip left and right. If the room feels too flat or too stretched, adjust Camera field of view until objects feel solid.</small>
+  <div class="row"><button id="reset">Reset</button><button class="go" id="close">Done</button></div>
+</div>
+
+<div id="dbgbox"><canvas id="dbgc" width="96" height="128"></canvas><pre id="dbgt"></pre></div>
+<video id="vid" playsinline muted autoplay></video>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+// ---------- config ----------
+const MP_VER = '0.10.35';
+const MP_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@' + MP_VER;
+const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
+const FULL_URL = ''; // standalone address where the camera works, if any
+const FIX = (new URLSearchParams(location.search).get('eye') || '').split(',').map(Number).filter(n => !isNaN(n)).length === 3 ? new URLSearchParams(location.search).get('eye').split(',').map(Number) : null; // test hook: ?eye=x,y,z
+const IPD = 6.3;     // average distance between pupils, cm
+const DEFAULTS = {depth:32, gain:1, mm:0.165, fov:70, eye:'both', fx:false, fy:false, dbg:false};
+
+const $ = id => document.getElementById(id);
+let S = Object.assign({}, DEFAULTS);
+try { Object.assign(S, JSON.parse(localStorage.getItem('window3d') || '{}')); } catch (e) {}
+const save = () => { try { localStorage.setItem('window3d', JSON.stringify(S)); } catch (e) {} };
+
+// ---------- renderer ----------
+const canvas = $('gl');
+const renderer = new THREE.WebGLRenderer({canvas, antialias:true, powerPreference:'high-performance'});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+const scene = new THREE.Scene();
+scene.fog = new THREE.Fog(0x1a2e5a, 1500, 16000);
+const camera = new THREE.PerspectiveCamera(); // projection is set by hand every frame
+const NEAR = 1, FAR = 20000;
+
+// screen size in cm (the physical "glass")
+let W = 6, H = 13;
+function measure() {
+  W = innerWidth * S.mm / 10;
+  H = innerHeight * S.mm / 10;
+  renderer.setSize(innerWidth, innerHeight, false);
+}
+
+// ---------- helpers ----------
+function radialTex(inner, outer) {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(64,64,0,64,64,64);
+  gr.addColorStop(0, inner); gr.addColorStop(1, outer);
+  g.fillStyle = gr; g.fillRect(0,0,128,128);
+  const t = new THREE.CanvasTexture(c); t.encoding = THREE.sRGBEncoding; return t;
+}
+const glowTex = radialTex('rgba(255,255,255,1)', 'rgba(255,255,255,0)');
+const shadowTex = radialTex('rgba(0,0,0,0.75)', 'rgba(0,0,0,0)');
+let seed = 7;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+
+// ---------- the far world (independent of screen size) ----------
+const world = new THREE.Group(); scene.add(world);
+{
+  // sky dome
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(17000, 32, 16), new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false,
+    vertexShader: 'varying vec3 p; void main(){ p = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+    fragmentShader: 'varying vec3 p; void main(){ float h = clamp(p.y*6.0+0.15,0.,1.); vec3 c = mix(vec3(0.07,0.13,0.27), vec3(0.008,0.015,0.045), pow(h,0.6)); gl_FragColor = vec4(c,1.); }'
+  }));
+  world.add(sky);
+  // stars, kept in the patch of sky the window can show
+  const n = 1800, pos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    const az = (rnd() - 0.5) * 1.6, el = 0.005 + Math.pow(rnd(), 1.6) * 0.5, r = 15500;
+    pos[i*3] = r * Math.sin(az) * Math.cos(el); pos[i*3+1] = r * Math.sin(el); pos[i*3+2] = -r * Math.cos(az) * Math.cos(el);
+  }
+  const sg = new THREE.BufferGeometry(); sg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  world.add(new THREE.Points(sg, new THREE.PointsMaterial({color:0xdfe9ff, size:1.6, sizeAttenuation:false, fog:false, transparent:true, opacity:0.9})));
+  // moon
+  const md = 13000, mx = -0.022 * md, my = 0.04 * md, mr = md * 0.007;
+  const moon = new THREE.Mesh(new THREE.CircleGeometry(mr, 40), new THREE.MeshBasicMaterial({color:0xfff6dc, fog:false}));
+  moon.position.set(mx, my, -md); world.add(moon);
+  const mg = new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex, color:0x9fb8ff, transparent:true, opacity:0.35, depthWrite:false, fog:false, blending:THREE.AdditiveBlending}));
+  mg.scale.set(mr*9, mr*9, 1); mg.position.set(mx, my, -md + 10); world.add(mg);
+}
+// northern lights
+const aurora = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
+  uniforms: {t: {value: 0}},
+  vertexShader: 'varying vec2 u; void main(){ u = uv; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+  fragmentShader: `
+    uniform float t; varying vec2 u;
+    float h1(float n){ return fract(sin(n)*43758.5453); }
+    float nz(float x){ float i=floor(x), f=fract(x); return mix(h1(i), h1(i+1.), f*f*(3.-2.*f)); }
+    void main(){
+      float x = u.x*7.0;
+      float w = nz(x*1.3 + t*0.12)*0.6 + nz(x*3.7 - t*0.2)*0.4;
+      float curtain = pow(w, 2.2);
+      float base = 0.08 + 0.22*nz(x*0.8 + t*0.05);
+      float a = smoothstep(base, base+0.06, u.y) * (1.0 - smoothstep(base+0.08, 1.0, u.y));
+      float streak = 0.55 + 0.45*sin(u.x*260.0 + nz(x*6.0 + t*0.6)*8.0);
+      vec3 c = mix(vec3(0.25,1.0,0.6), vec3(0.65,0.35,1.0), smoothstep(base+0.15, 0.95, u.y));
+      float edge = smoothstep(0.0,0.15,u.x)*smoothstep(1.0,0.85,u.x);
+      gl_FragColor = vec4(c, a*curtain*streak*edge*2.4);
+    }`
+});
+{
+  const d = 9500;
+  const g = new THREE.PlaneGeometry(d * 2.2, d * 0.11, 64, 1);
+  // curve the sheet a little so it reads as a ribbon, not a billboard
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) { const x = p.getX(i); p.setZ(i, Math.sin(x / d * 3.0) * d * 0.25); }
+  const m = new THREE.Mesh(g, aurora); m.position.set(0, d * 0.05, -d); world.add(m);
+}
+// mountain ranges at three distances (aerial perspective comes from the fog)
+function range(d, peakDeg, color, snow) {
+  const width = d * 2.4, pts = [], steps = 1400, base = -d * 0.06, top = d * Math.tan(peakDeg * Math.PI / 180);
+  const shape = new THREE.Shape(); shape.moveTo(-width / 2, base);
+  const ph = rnd() * 10;
+  for (let i = 0; i <= steps; i++) {
+    const x = -width / 2 + width * i / steps, s = i / steps * 220 + ph;
+    const ridge = 0.5 * (1 - Math.abs(Math.sin(s * 0.5))) + 0.3 * (1 - Math.abs(Math.sin(s * 1.37 + 1.3))) + 0.2 * Math.abs(Math.sin(s * 0.11 + ph));
+    const y = top * (0.35 + 0.65 * ridge);
+    shape.lineTo(x, y); pts.push([x, y]);
+  }
+  shape.lineTo(width / 2, base); shape.lineTo(-width / 2, base);
+  const m = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshBasicMaterial({color}));
+  m.position.z = -d; world.add(m);
+  if (snow) { // thin bright caps on the highest peaks
+    const caps = new THREE.Shape(); let started = false;
+    const pos = [];
+    pts.forEach(([x, y]) => { if (y > top * 0.82) pos.push(x, y, 0.5); });
+    if (pos.length) {
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      const pm = new THREE.Points(g, new THREE.PointsMaterial({color:0xcfe0ff, size:2.5, sizeAttenuation:false}));
+      pm.position.z = -d + 1; world.add(pm);
+    }
+  }
+}
+range(8000, 2.2, 0x4a6390, true);
+range(3000, 1.3, 0x263c63, false);
+range(900, 0.5, 0x0d182c, false);
+{ // dark ground plane out to the horizon
+  const g = new THREE.Mesh(new THREE.PlaneGeometry(40000, 20000), new THREE.MeshBasicMaterial({color:0x070d1a}));
+  g.rotation.x = -Math.PI / 2; g.position.set(0, -60, -10000); world.add(g);
+}
+
+// ---------- the room (rebuilt when screen size or depth changes) ----------
+let room = null, lanterns = [], crystal = null, knot = null, dust = null;
+const dustVel = [];
+function disposeTree(o) { o.traverse(c => { if (c.geometry) c.geometry.dispose(); if (c.material) { [].concat(c.material).forEach(m => m.dispose()); } }); }
+
+function gridLines(w, h, step) { // lines in a w x h rectangle centered at 0 in the XY plane
+  const v = [];
+  for (let x = -w / 2; x <= w / 2 + 1e-6; x += w / Math.max(1, Math.round(w / step))) v.push(x, -h / 2, 0, x, h / 2, 0);
+  for (let y = -h / 2; y <= h / 2 + 1e-6; y += h / Math.max(1, Math.round(h / step))) v.push(-w / 2, y, 0, w / 2, y, 0);
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(v, 3)); return g;
+}
+
+function buildRoom() {
+  if (room) { scene.remove(room); disposeTree(room); }
+  room = new THREE.Group(); scene.add(room);
+  lanterns = [];
+  const D = S.depth, step = 1.6;
+  const wallMat = new THREE.MeshStandardMaterial({color:0x111a30, roughness:0.92, metalness:0});
+  const floorMat = new THREE.MeshStandardMaterial({color:0x182038, roughness:0.7, metalness:0.1});
+  const lineMat = new THREE.LineBasicMaterial({color:0x4ee6c6, transparent:true, opacity:0.32});
+
+  // walls: [width, height, position, rotation]
+  const walls = [
+    [D, H, [-W/2, 0, -D/2], [0,  Math.PI/2, 0], wallMat],   // left
+    [D, H, [ W/2, 0, -D/2], [0, -Math.PI/2, 0], wallMat],   // right
+    [W, D, [0, -H/2, -D/2], [-Math.PI/2, 0, 0], floorMat],  // floor
+    [W, D, [0,  H/2, -D/2], [ Math.PI/2, 0, 0], wallMat]    // ceiling
+  ];
+  walls.forEach(([w, h, p, r, mat]) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat); m.position.set(...p); m.rotation.set(...r); room.add(m);
+    const l = new THREE.LineSegments(gridLines(w, h, step), lineMat); l.position.copy(m.position); l.rotation.copy(m.rotation);
+    l.translateZ(0.01); room.add(l);
+  });
+  // back wall with a window cut out of it
+  const ww = W * 0.84, wh = H * 0.5, wy = H * 0.1;
+  const back = new THREE.Shape();
+  back.moveTo(-W/2, -H/2); back.lineTo(W/2, -H/2); back.lineTo(W/2, H/2); back.lineTo(-W/2, H/2); back.lineTo(-W/2, -H/2);
+  const hole = new THREE.Path();
+  hole.moveTo(-ww/2, wy - wh/2); hole.lineTo(-ww/2, wy + wh/2); hole.lineTo(ww/2, wy + wh/2); hole.lineTo(ww/2, wy - wh/2); hole.lineTo(-ww/2, wy - wh/2);
+  back.holes.push(hole);
+  const bw = new THREE.Mesh(new THREE.ShapeGeometry(back), wallMat); bw.position.z = -D; room.add(bw);
+  // window frame and mullions
+  const frameMat = new THREE.MeshStandardMaterial({color:0x2a2018, roughness:0.6});
+  const bar = (w, h, x, y) => { const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.5), frameMat); b.position.set(x, y, -D + 0.1); room.add(b); };
+  const t = 0.22;
+  bar(ww + t, t, 0, wy + wh/2); bar(ww + t, t * 1.6, 0, wy - wh/2); bar(t, wh, -ww/2, wy); bar(t, wh, ww/2, wy);
+  bar(t * 0.6, wh, 0, wy); bar(ww, t * 0.6, 0, wy + wh * 0.1);
+  // bright edge around the glass itself, so the screen edge reads as a frame
+  const fe = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.BoxGeometry(W, H, 0.001)), new THREE.LineBasicMaterial({color:0x8af7dc, transparent:true, opacity:0.5}));
+  fe.position.z = -0.05; room.add(fe);
+  // corner lines that run straight back, a strong depth cue
+  const cv = [], cs = [[-1,-1],[1,-1],[1,1],[-1,1]];
+  cs.forEach(([a, b]) => cv.push(a*W/2, b*H/2, 0, a*W/2, b*H/2, -D));
+  const cg = new THREE.BufferGeometry(); cg.setAttribute('position', new THREE.Float32BufferAttribute(cv, 3));
+  room.add(new THREE.LineSegments(cg, new THREE.LineBasicMaterial({color:0x8af7dc, transparent:true, opacity:0.55})));
+
+  // light
+  room.add(new THREE.AmbientLight(0x404a70, 0.55));
+  const moonLight = new THREE.DirectionalLight(0x8fb0ff, 0.5); moonLight.position.set(-0.3, 0.4, -1); room.add(moonLight);
+
+  // hanging lanterns at three depths
+  const specs = [
+    {x:-0.22, y:0.10, z:0.22, c:0xffb347, r:0.55},
+    {x: 0.24, y:-0.02, z:0.50, c:0x5dffb6, r:0.6},
+    {x: 0.22, y:0.37, z:0.82, c:0xff5fa8, r:0.7}
+  ];
+  specs.forEach(s => {
+    const x = s.x * W, y = s.y * H, z = -s.z * D, r = s.r;
+    const g = new THREE.Group(); g.position.set(x, y, z);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(r, 28, 18), new THREE.MeshStandardMaterial({color:s.c, emissive:s.c, emissiveIntensity:1.1, roughness:0.4}));
+    g.add(bulb);
+    const halo = new THREE.Sprite(new THREE.SpriteMaterial({map:glowTex, color:s.c, transparent:true, opacity:0.5, depthWrite:false, blending:THREE.AdditiveBlending}));
+    halo.scale.set(r * 5, r * 5, 1); g.add(halo);
+    const cap = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.35, r * 0.5, r * 0.35, 16), new THREE.MeshStandardMaterial({color:0x222222, metalness:0.6, roughness:0.4}));
+    cap.position.y = r * 0.95; g.add(cap);
+    const light = new THREE.PointLight(s.c, 1.3, D * 0.9, 1.6); g.add(light);
+    room.add(g);
+    // cord to the ceiling
+    const cord = new THREE.BufferGeometry(); cord.setAttribute('position', new THREE.Float32BufferAttribute([x, y + r, z, x, H/2, z], 3));
+    const cl = new THREE.Line(cord, new THREE.LineBasicMaterial({color:0x9aa6bb, transparent:true, opacity:0.7})); room.add(cl);
+    // soft shadow pool on the floor
+    const sh = new THREE.Mesh(new THREE.PlaneGeometry(r * 5, r * 5), new THREE.MeshBasicMaterial({map:shadowTex, transparent:true, depthWrite:false}));
+    sh.rotation.x = -Math.PI / 2; sh.position.set(x, -H/2 + 0.02, z); room.add(sh);
+    lanterns.push({g, cord: cl, y, r, ph: rnd() * 6, light});
+  });
+
+  // pedestal with a slowly turning brass knot
+  const px = W * 0.2, pz = -D * 0.36, ph = H * 0.22;
+  const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.05, ph, 32), new THREE.MeshStandardMaterial({color:0xd8dde8, roughness:0.5}));
+  ped.position.set(px, -H/2 + ph/2, pz); room.add(ped);
+  const ps = new THREE.Mesh(new THREE.PlaneGeometry(4, 4), new THREE.MeshBasicMaterial({map:shadowTex, transparent:true, depthWrite:false}));
+  ps.rotation.x = -Math.PI / 2; ps.position.set(px, -H/2 + 0.02, pz); room.add(ps);
+  knot = new THREE.Mesh(new THREE.TorusKnotGeometry(0.7, 0.22, 140, 18), new THREE.MeshStandardMaterial({color:0xd9a441, metalness:0.55, roughness:0.28}));
+  knot.position.set(px, -H/2 + ph + 1.3, pz); room.add(knot);
+
+  // a stack of boxes on the floor, near the front left
+  const boxMat = new THREE.MeshStandardMaterial({color:0x3b6ea8, roughness:0.75});
+  [[1.6, 1.6, 0], [1.2, 1.2, 1.6], [0.8, 0.8, 2.8]].forEach(([s, _s, yy], i) => {
+    const b = new THREE.Mesh(new THREE.BoxGeometry(s, s, s), i === 1 ? new THREE.MeshStandardMaterial({color:0xe8e2d4, roughness:0.8}) : boxMat);
+    b.position.set(-W/2 + 1.4 + i * 0.1, -H/2 + yy + s/2, -D * 0.12 - i * 0.2); b.rotation.y = i * 0.45; room.add(b);
+  });
+
+  // a crystal floating in front of the glass (pops out toward you)
+  crystal = new THREE.Group();
+  const cm = new THREE.Mesh(new THREE.IcosahedronGeometry(0.75, 0), new THREE.MeshStandardMaterial({color:0x9bf6ff, emissive:0x1a6f8a, emissiveIntensity:0.6, roughness:0.15, metalness:0.1, flatShading:true, transparent:true, opacity:0.9}));
+  const cw = new THREE.LineSegments(new THREE.EdgesGeometry(new THREE.IcosahedronGeometry(0.77, 0)), new THREE.LineBasicMaterial({color:0xe8ffff}));
+  crystal.add(cm, cw); crystal.position.set(W * 0.08, -H * 0.2, 3.5); room.add(crystal);
+  const cl = new THREE.PointLight(0x9bf6ff, 0.6, 12, 2); crystal.add(cl);
+
+  // drifting dust at every depth, the cheapest parallax cue there is
+  const n = 260, pos = new Float32Array(n * 3); dustVel.length = 0;
+  for (let i = 0; i < n; i++) {
+    pos[i*3] = (rnd() - 0.5) * W; pos[i*3+1] = (rnd() - 0.5) * H; pos[i*3+2] = -rnd() * D;
+    dustVel.push((rnd() - 0.5) * 0.15, (rnd() - 0.3) * 0.12, (rnd() - 0.5) * 0.15);
+  }
+  const dg = new THREE.BufferGeometry(); dg.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  dust = new THREE.Points(dg, new THREE.PointsMaterial({map:glowTex, color:0xffe2b0, size:0.12, transparent:true, opacity:0.8, depthWrite:false, blending:THREE.AdditiveBlending}));
+  room.add(dust);
+}
+
+// ---------- off-axis projection: the core trick ----------
+// The screen is a fixed window in the plane z = 0, centered on the origin, W by H cm.
+// The eye sits at e (cm, in front of the screen). We build a frustum whose edges pass
+// exactly through the four screen corners as seen from e.
+function applyEye(e) {
+  camera.position.set(e.x, e.y, e.z);
+  camera.quaternion.set(0, 0, 0, 1);
+  const k = NEAR / e.z;
+  camera.projectionMatrix.makePerspective((-W/2 - e.x) * k, (W/2 - e.x) * k, (H/2 - e.y) * k, (-H/2 - e.y) * k, NEAR, FAR);
+  camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+}
+
+// ---------- One Euro filter (smooths jitter without adding lag on fast moves) ----------
+class OneEuro {
+  constructor(minCut = 1.0, beta = 0.04, dCut = 1.0) { Object.assign(this, {minCut, beta, dCut, x: null, dx: 0, t: 0}); }
+  a(cut, dt) { const r = 2 * Math.PI * cut * dt; return r / (r + 1); }
+  f(x, t) {
+    if (this.x === null) { this.x = x; this.t = t; return x; }
+    const dt = Math.max(1e-3, (t - this.t) / 1000); this.t = t;
+    const dx = (x - this.x) / dt;
+    this.dx += this.a(this.dCut, dt) * (dx - this.dx);
+    const cut = this.minCut + this.beta * Math.abs(this.dx);
+    this.x += this.a(cut, dt) * (x - this.x);
+    return this.x;
+  }
+}
+const fx = new OneEuro(1.2, 0.05), fy = new OneEuro(1.2, 0.05), fz = new OneEuro(0.8, 0.03);
+
+// ---------- input sources ----------
+const eye = new THREE.Vector3(0, 0, 38);       // what we render from
+const target = new THREE.Vector3(0, 0, 38);    // where the active source says the eye is
+const center = {x: 0, y: 0};                    // recenter offset
+let mode = 'demo';                              // demo | eyes | tilt | touch
+let face = {ok: false, t: 0, x: 0, y: 0, z: 38, raw: null};
+let tilt = {ok: false, t: 0, b: 0, g: 0, b0: null, g0: null};
+let touch = {x: 0, y: 0, active: false, t: 0};
+let camBlocked = false, motionBlocked = false, autoCentered = false, faceSince = 0;
+
+// eye tracking
+const video = $('vid');
+let landmarker = null, lastVT = -1, detecting = false;
+async function startCamera() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('no camera API');
+  const stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: 'user', width: {ideal: 640}, height: {ideal: 480}}, audio: false});
+  video.srcObject = stream;
+  await video.play();
+}
+async function loadTracker() {
+  const vision = await import(MP_URL + '/vision_bundle.mjs');
+  const files = await vision.FilesetResolver.forVisionTasks(MP_URL + '/wasm');
+  const opts = d => ({baseOptions: {modelAssetPath: MODEL_URL, delegate: d}, runningMode: 'VIDEO', numFaces: 1, outputFaceBlendshapes: false});
+  try { landmarker = await vision.FaceLandmarker.createFromOptions(files, opts('GPU')); }
+  catch (e) { landmarker = await vision.FaceLandmarker.createFromOptions(files, opts('CPU')); }
+}
+function detect(now) {
+  if (!landmarker || detecting || video.readyState < 2 || video.currentTime === lastVT) return;
+  lastVT = video.currentTime; detecting = true;
+  let res;
+  try { res = landmarker.detectForVideo(video, now); } catch (e) { detecting = false; return; }
+  detecting = false;
+  const lm = res && res.faceLandmarks && res.faceLandmarks[0];
+  if (!lm || lm.length < 478) { face.ok = false; return; }
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const P = i => ({x: lm[i].x * vw, y: lm[i].y * vh, z: lm[i].z * vw});
+  const a = P(468), b = P(473); // iris centers (a is on the left of the raw image)
+  const dist = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+  const f = Math.max(vw, vh) / (2 * Math.tan(S.fov * Math.PI / 360)); // focal length in pixels
+  let z = f * IPD / dist;
+  z = Math.min(90, Math.max(12, z));
+  // raw front camera image is not mirrored: your left eye shows on the image's right
+  const pt = S.eye === 'l' ? b : S.eye === 'r' ? a : {x: (a.x + b.x) / 2, y: (a.y + b.y) / 2};
+  const sx = S.fx ? 1 : -1, sy = S.fy ? 1 : -1;
+  const camY = H / 2 + 0.6; // the front camera sits just above the top of the picture
+  let x = sx * (pt.x - vw / 2) * z / f;
+  let y = camY + sy * (pt.y - vh / 2) * z / f;
+  face.ok = true; face.t = now;
+  face.x = fx.f(x, now); face.y = fy.f(y, now); face.z = fz.f(z, now);
+  face.raw = {a, b, vw, vh, dist};
+}
+
+// tilt (gyroscope / orientation)
+function onOrient(e) {
+  if (e.beta == null) return;
+  tilt.ok = true; tilt.t = performance.now(); tilt.b = e.beta; tilt.g = e.gamma;
+  if (tilt.b0 === null) { tilt.b0 = e.beta; tilt.g0 = e.gamma; }
+}
+function startMotion() {
+  const DOE = window.DeviceOrientationEvent;
+  const go = () => addEventListener('deviceorientation', onOrient);
+  if (DOE && typeof DOE.requestPermission === 'function') {
+    return DOE.requestPermission().then(r => { if (r === 'granted') go(); else motionBlocked = true; }).catch(() => { motionBlocked = true; });
+  }
+  go(); return Promise.resolve();
+}
+function tiltEye() {
+  const R = Math.PI / 180, z = 38;
+  let dg = tilt.g - tilt.g0, db = tilt.b - tilt.b0;
+  dg = Math.max(-40, Math.min(40, dg)); db = Math.max(-40, Math.min(40, db));
+  const sx = S.fx ? 1 : -1, sy = S.fy ? -1 : 1;
+  return {x: sx * Math.sin(dg * R) * z * 0.9, y: sy * Math.sin(-db * R) * z * 0.9, z};
+}
+
+// touch drag
+let drag = null;
+canvas.addEventListener('pointerdown', e => { drag = {x: e.clientX, y: e.clientY, ox: touch.x, oy: touch.y}; touch.active = true; touch.t = performance.now(); });
+addEventListener('pointermove', e => {
+  if (!drag) return;
+  touch.x = drag.ox + (e.clientX - drag.x) / innerWidth * W * 3;
+  touch.y = drag.oy - (e.clientY - drag.y) / innerHeight * H * 1.5;
+  touch.x = Math.max(-W * 2, Math.min(W * 2, touch.x)); touch.y = Math.max(-H, Math.min(H, touch.y));
+  touch.t = performance.now();
+});
+addEventListener('pointerup', () => { drag = null; });
+addEventListener('pointercancel', () => { drag = null; });
+
+// ---------- UI ----------
+const modeEl = $('mode'), modeTxt = modeEl.querySelector('span'), modeDot = modeEl.querySelector('i');
+const MODES = {demo: ['Demo', '#888'], eyes: ['Eye tracking', '#5dffb6'], tilt: ['Tilt', '#ffb347'], touch: ['Drag to look', '#7fb2ff'], search: ['Looking for your face', '#ff5fa8']};
+let shownMode = '';
+function showMode(m) { if (m === shownMode) return; shownMode = m; modeTxt.textContent = MODES[m][0]; modeDot.style.background = MODES[m][1]; }
+function banner(html) { const b = $('banner'); if (!html) { b.style.display = 'none'; return; } b.innerHTML = html; b.style.display = 'block'; }
+
+let started = false, trackingWanted = false;
+function begin(useCam) {
+  if (started) return; started = true; trackingWanted = useCam;
+  $('start').style.display = 'none'; $('hud').style.display = 'flex';
+  // both permission prompts must start inside this tap on iPhone
+  const motionP = startMotion();
+  const camP = useCam ? startCamera() : Promise.reject(new Error('skipped'));
+  camP.then(() => {
+    showMode('search');
+    return loadTracker().catch(err => {
+      console.warn('tracker failed', err);
+      banner('The camera works, but the eye tracker could not load (' + String(err && err.message || err).slice(0, 80) + '). Using tilt and drag for now.');
+    });
+  })
+    .catch(err => {
+      if (useCam) {
+        console.warn('camera failed', err);
+        camBlocked = true;
+        const where = FULL_URL ? ` <a href="${FULL_URL}" target="_blank" rel="noopener">Open the full version</a> in Safari for eye tracking.` : ' Open this page directly in Safari for eye tracking.';
+        banner('The camera is not available here, so I am using tilt and drag instead.' + where);
+        setTimeout(() => banner(''), 9000);
+      }
+    });
+  motionP.then(() => setTimeout(() => {
+    if (!tilt.ok && (!useCam || camBlocked)) { banner('Camera and motion sensors are blocked in this view. Drag the room with your finger to look around.' + (FULL_URL ? ` <a href="${FULL_URL}" target="_blank" rel="noopener">Open the full version</a> for eye tracking.` : '')); }
+  }, 1500));
+}
+$('go').addEventListener('click', () => begin(true));
+$('notrack').addEventListener('click', () => begin(false));
+$('recenter').addEventListener('click', recenter);
+function recenter() {
+  if (mode === 'eyes') { center.x = face.x; center.y = face.y; }
+  if (tilt.ok) { tilt.b0 = tilt.b; tilt.g0 = tilt.g; }
+  touch.x = 0; touch.y = 0;
+}
+canvas.addEventListener('dblclick', recenter);
+
+// settings panel
+const fields = ['depth', 'gain', 'mm', 'fov'];
+const fmt = {depth: v => v + ' cm', gain: v => (+v).toFixed(2) + 'x', mm: v => (+v).toFixed(3), fov: v => v + '°'};
+function syncPanel() {
+  fields.forEach(k => { $('s_' + k).value = S[k]; $('v_' + k).textContent = fmt[k](S[k]); });
+  $('s_eye').value = S.eye; $('s_fx').checked = S.fx; $('s_fy').checked = S.fy; $('s_dbg').checked = S.dbg;
+  $("dbgbox").style.display = S.dbg ? 'flex' : 'none';
+}
+fields.forEach(k => $('s_' + k).addEventListener('input', e => {
+  S[k] = +e.target.value; $('v_' + k).textContent = fmt[k](S[k]); save();
+  if (k === 'depth' || k === 'mm') { measure(); buildRoom(); }
+}));
+$('s_eye').addEventListener('change', e => { S.eye = e.target.value; save(); });
+['fx', 'fy', 'dbg'].forEach(k => $('s_' + k).addEventListener('change', e => { S[k] = e.target.checked; save(); syncPanel(); }));
+$('gear').addEventListener('click', () => { const p = $('panel'); p.style.display = p.style.display === 'block' ? 'none' : 'block'; });
+$('close').addEventListener('click', () => { $('panel').style.display = 'none'; });
+$('reset').addEventListener('click', () => { S = Object.assign({}, DEFAULTS); save(); syncPanel(); measure(); buildRoom(); center.x = center.y = 0; });
+
+// debug overlay
+const dctx = $('dbgc').getContext('2d'), dtxt = $('dbgt');
+let fps = 60, lastDbg = 0;
+function drawDebug(now) {
+  if (!S.dbg || now - lastDbg < 120) return; lastDbg = now;
+  dctx.fillStyle = '#000'; dctx.fillRect(0, 0, 96, 128);
+  if (video.readyState >= 2) { dctx.save(); dctx.translate(96, 0); dctx.scale(-1, 1); dctx.drawImage(video, 0, 0, 96, 128); dctx.restore(); }
+  if (face.ok && face.raw) {
+    const {a, b, vw, vh} = face.raw;
+    dctx.fillStyle = '#5dffb6';
+    [a, b].forEach(p => { dctx.beginPath(); dctx.arc(96 - p.x / vw * 96, p.y / vh * 128, 3, 0, 7); dctx.fill(); });
+  }
+  dtxt.textContent = `mode   ${mode}\nface   ${face.ok ? 'yes' : 'no'}\neye x  ${eye.x.toFixed(1)} cm\neye y  ${eye.y.toFixed(1)} cm\neye z  ${eye.z.toFixed(1)} cm\nscreen ${W.toFixed(1)} x ${H.toFixed(1)} cm\nfps    ${fps.toFixed(0)}`;
+}
+
+// ---------- main loop ----------
+let last = performance.now();
+function frame(now) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  fps += (1 / Math.max(dt, 1e-3) - fps) * 0.05;
+  if (landmarker) detect(now);
+
+  // choose a source: eyes first, then tilt, then touch, then a gentle idle sway
+  const faceFresh = face.ok && now - face.t < 400;
+  // the first time a face holds steady, treat that head position as straight on
+  if (faceFresh) { if (!faceSince) faceSince = now; if (!autoCentered && now - faceSince > 700) { center.x = face.x; center.y = face.y; autoCentered = true; } }
+  else faceSince = 0;
+  const tiltFresh = tilt.ok && now - tilt.t < 1000;
+  const touchFresh = touch.active && now - touch.t < 6000;
+  let m = 'demo';
+  if (faceFresh && autoCentered) m = 'eyes';
+  else if (landmarker && !touchFresh && !tiltFresh) m = 'search';
+  else if (touchFresh && (drag || !tiltFresh)) m = 'touch';
+  else if (tiltFresh) m = 'tilt';
+  else if (touch.active) m = 'touch';
+  mode = m === 'search' ? 'demo' : m;
+  if (started) showMode(m);
+
+  const g = S.gain;
+  if (mode === 'eyes') target.set((face.x - center.x) * g, (face.y - center.y) * g, face.z);
+  else if (mode === 'tilt') { const t = tiltEye(); target.set(t.x * g + touch.x, t.y * g + touch.y, t.z); }
+  else if (mode === 'touch') target.set(touch.x, touch.y, 38);
+  else { const s = now / 1000; target.set(Math.sin(s * 0.45) * W * 0.9, Math.sin(s * 0.31) * H * 0.25 + 1, 38); }
+  // eyes are already filtered, so they get only a very short ease; other sources get a softer one
+  if (FIX) target.set(FIX[0], FIX[1], FIX[2]);
+  const k = 1 - Math.exp(-dt * (mode === 'eyes' ? 30 : 6));
+  eye.lerp(target, k);
+  eye.z = Math.max(8, eye.z);
+  applyEye(eye);
+
+  // animate
+  const s = now / 1000;
+  lanterns.forEach(l => {
+    const dy = Math.sin(s * 0.8 + l.ph) * 0.25;
+    l.g.position.y = l.y + dy;
+    const p = l.cord.geometry.attributes.position; p.setY(0, l.y + dy + l.r); p.needsUpdate = true;
+    l.light.intensity = 1.2 + Math.sin(s * 3.1 + l.ph) * 0.08;
+  });
+  if (knot) { knot.rotation.y = s * 0.5; knot.rotation.x = s * 0.2; }
+  if (crystal) { crystal.rotation.y = s * 0.7; crystal.rotation.x = Math.sin(s * 0.5) * 0.4; crystal.position.y = -H * 0.2 + Math.sin(s * 1.1) * 0.2; }
+  if (dust) {
+    const p = dust.geometry.attributes.position, D = S.depth;
+    for (let i = 0; i < p.count; i++) {
+      let x = p.getX(i) + dustVel[i*3] * dt, y = p.getY(i) + dustVel[i*3+1] * dt, z = p.getZ(i) + dustVel[i*3+2] * dt;
+      if (x < -W/2) x += W; if (x > W/2) x -= W; if (y < -H/2) y += H; if (y > H/2) y -= H; if (z < -D) z += D; if (z > 0) z -= D;
+      p.setXYZ(i, x, y, z);
+    }
+    p.needsUpdate = true;
+  }
+  aurora.uniforms.t.value = s;
+  renderer.render(scene, camera);
+  drawDebug(now);
+}
+
+// ---------- boot ----------
+function boot(saved) {
+  if (saved && saved.S) Object.assign(S, saved.S);
+  measure(); buildRoom(); syncPanel();
+  requestAnimationFrame(frame);
+}
+addEventListener('resize', () => { measure(); buildRoom(); });
+window.claude?.hot?.snapshot?.(() => ({S}));
+window.__window3d = {get eye() { return eye; }, get mode() { return mode; }, get face() { return face; }, applyEye};
+if (window.claude?.hot?.ready) window.claude.hot.ready(boot); else boot(window.claude?.hot?.data);
+}
+</script>
+</body>
+</html>
